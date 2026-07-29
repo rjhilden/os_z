@@ -12,7 +12,7 @@ kernel_stack:
 
 section .text
 align 4
-    extern main
+    extern kmain
 
     dd MAGIC_NUMBER
     dd FLAGS
@@ -20,6 +20,4 @@ align 4
 
 loader:
     mov esp, kernel_stack + KERNEL_STACK_SIZE
-    call main
-.loop:
-    jmp .loop
+    call kmain

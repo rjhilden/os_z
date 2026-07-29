@@ -13,6 +13,14 @@ pub fn build(b: *std.Build) void {
     nasm.addFileArg(b.path("src/loader.s"));
     const loader_obj = nasm.addPrefixedOutputFileArg("-o", "loader.o");
 
+    const io_module = b.addModule("io", .{
+        .root_source_file = b.path("src/io/io.zig"),
+        .target = target,
+        .optimize = optimize,
+        .stack_check = false,
+        .stack_protector = false,
+    });
+
     const kernel = b.addExecutable(.{
         .name = "kernel.elf",
         .root_module = b.createModule(.{
@@ -20,6 +28,10 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .stack_check = false,
+            .stack_protector = false,
+            .imports = &.{
+                .{ .name = "io", .module = io_module },
+            },
         }),
     });
     kernel.entry = .disabled;
