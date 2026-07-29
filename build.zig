@@ -16,7 +16,7 @@ pub fn build(b: *std.Build) void {
     const kernel = b.addExecutable(.{
         .name = "kernel.elf",
         .root_module = b.createModule(.{
-            // .root_source_file = b.path("src/kmain.zig"),
+            .root_source_file = b.path("src/kmain.zig"),
             .target = target,
             .optimize = optimize,
             .stack_check = false,
@@ -52,6 +52,7 @@ pub fn build(b: *std.Build) void {
     });
     build_iso.addDirectoryArg(gen_iso_dir.getDirectory().path(b, "iso"));
     build_iso.step.dependOn(build_kernel);
+    build_iso.has_side_effects = true;
 
     const build_iso_step = b.step("iso", "Build the OS ISO");
     build_iso_step.dependOn(&build_iso.step);
@@ -59,4 +60,6 @@ pub fn build(b: *std.Build) void {
     const run_vm = b.addSystemCommand(&.{ "qemu-system-i386", "-readconfig", "qemurc.cfg", "-cpu", "qemu32" });
     const run_vm_step = b.step("runvm", "Run the OS in qemu");
     run_vm_step.dependOn(&run_vm.step);
+
+    if (b.args) |args| run_vm.addArgs(args);
 }
