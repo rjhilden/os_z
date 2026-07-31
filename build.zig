@@ -25,6 +25,7 @@ const run_vm_command: []const []const u8 = &.{
     "-boot", "order=d",
     "-rtc", "base=localtime,clock=host",
     "-chardev", "file,id=log,path=qemulog.txt",
+    "-serial", "stdio",
     "-cdrom", // iso file arg
 };
 // zig fmt: on

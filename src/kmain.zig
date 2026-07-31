@@ -1,7 +1,8 @@
 const std = @import("std");
 
 const io = @import("io");
-const fb = io.framebuffer.color_text_mode;
+const fb = io.frame_buffer.color_text_mode;
+const sp = io.serial_port;
 
 pub const panic = std.debug.FullPanic(kpanic);
 
@@ -36,8 +37,13 @@ export fn kmain() noreturn {
     fb.writeChar('%');
     // fb.moveCursorCoordinates(.{ .row = 0, .col = 2 });
 
-    fb.scrollScreenDown();
+    // fb.scrollScreenDown();
     // fb.moveCursorNextLine();
+
+    const com = sp.COM1_BASE;
+    sp.initCom(com);
+    sp.writeChar(com, '*');
+    sp.writeSlice(com, "I am printing to the terminal!!!");
 
     while (true) {}
 }
