@@ -1,18 +1,28 @@
+const std = @import("std");
+
 comptime {
-    _ = framebuffer.color_text_mode;
+    if (@import("builtin").mode == .Debug) std.testing.refAllDecls(framebuffer);
 }
 
 /// Namespace for memory-mapped framebuffer IO
 pub const framebuffer = struct {
-    /// Namespace containing types and functions for color text mode
+    /// Namespace containing types and functions for color text mode.
+    /// There are many convenience functions, but if performance is required, the 'raw' functions
+    /// should be preferred, and cursor index tracked manually.
     pub const color_text_mode = struct {
-        pub const BUFFER: [*]volatile u8 = @ptrFromInt(0x000b8000);
+        /// Raw multi-pointer to the start of the framebuffer
+        pub const BUFFER_RAWPTR: [*]volatile u8 = @ptrFromInt(0x000b8000);
 
         /// The width of the screen in cells
-        /// Note that each cell is two bytes wide
+        /// Note that each cell is two bytes wide, use SCREEN_WIDTH_BYTES for byte width
         pub const SCREEN_WIDTH = 80;
+        ///The width of the screen in bytes
+        pub const SCREEN_WIDTH_BYTES = SCREEN_WIDTH * 2;
         /// The height of the screen in cells
         pub const SCREEN_HEIGHT = 25;
+
+        /// The framebuffer slice
+        pub const BUFFER: []volatile u8 = BUFFER_RAWPTR[0 .. SCREEN_WIDTH_BYTES * SCREEN_HEIGHT];
 
         pub const COMMAND_PORT: u16 = 0x03d4;
         pub const DATA_PORT: u16 = 0x03d5;
@@ -39,12 +49,11 @@ pub const framebuffer = struct {
             /// The color of the cell
             bg: Color,
 
-            // according to little os book, the fg color should be in MSB.
+            // according to little os book, the fg color should be in the MSB.
             // but that means that the character is bg and the cell is fg.
             // which is stupid.
             // still not sure if i am still somehow messing up the bit manipulation,
-            // but using a packed struct is a surefire way to not mess it up,
-            // so it seems weird.
+            // but i'm swapping them for now so the character is fg and the cell is bg.
 
             pub fn toByte(self: ColorPair) u8 {
                 return @bitCast(self);
@@ -77,7 +86,7 @@ pub const framebuffer = struct {
         }
 
         /// Moves the cursor to a given index
-        pub fn moveCursorIndex(pos: u16) void {
+        pub inline fn moveCursorIndex(pos: u16) void {
             // zig's bit-shift and truncation semantics make bit masking redundant
             outb(COMMAND_PORT, HIGH_BYTE_COMMAND);
             outb(DATA_PORT, @truncate(pos >> 8));
@@ -86,8 +95,8 @@ pub const framebuffer = struct {
         }
 
         /// Moves the cursor to a given row and column
-        pub fn moveCursorCoordinates(coords: Coordinates) void {
-            @call(.always_inline, moveCursorIndex, .{(coords.row * SCREEN_WIDTH + coords.col) * 2});
+        pub inline fn moveCursorCoordinates(coords: Coordinates) void {
+            moveCursorIndex((coords.row * SCREEN_WIDTH + coords.col) * 2);
         }
 
         /// Moves the cursor to the start of the next line
@@ -97,12 +106,12 @@ pub const framebuffer = struct {
             // if (true) return;
             // TODO: this is scuffed because the coordinate functions are busted
             var i = findCursorIndex();
-            if (i % (SCREEN_WIDTH * 2) == 0) {
-                moveCursorIndex(i + SCREEN_WIDTH * 2);
+            if (i % SCREEN_WIDTH_BYTES == 0) {
+                moveCursorIndex(i + SCREEN_WIDTH_BYTES);
                 return;
             }
 
-            while (i % (SCREEN_WIDTH * 2) > 0) : (i += 1) {}
+            while (i % SCREEN_WIDTH_BYTES > 0) : (i += 1) {}
             // i += SCREEN_WIDTH - i % SCREEN_WIDTH;
             moveCursorIndex(i);
         }
@@ -117,19 +126,18 @@ pub const framebuffer = struct {
             return (@as(u16, high) << 8) | low;
         }
 
-        // TODO: this is busted
         /// Returns the cursor's position as coordinates
         pub fn findCursorCoordinates() Coordinates {
-            const pos = findCursorIndex() / 2;
+            const cell = findCursorIndex() / 2;
             return .{
-                .row = @intCast(pos / SCREEN_WIDTH),
-                .col = @intCast(pos % SCREEN_WIDTH),
+                .row = @intCast(cell / SCREEN_WIDTH),
+                .col = @intCast(cell % SCREEN_WIDTH),
             };
         }
 
         /// Writes char at given index with specified fg and bg color,
         /// does not move the cursor
-        inline fn writeCellRaw(index: usize, char: u8, colors: ColorPair) void {
+        inline fn writeCharRaw(index: usize, char: u8, colors: ColorPair) void {
             BUFFER[index] = char;
             BUFFER[index + 1] = colors.toByte();
         }
@@ -137,20 +145,20 @@ pub const framebuffer = struct {
         /// Writes a character with a given pair of colors,
         /// automatically advancing the cursor
         pub fn writeCharColors(char: u8, colors: ColorPair) void {
-            writeCellRaw(findCursorIndex(), char, colors);
+            writeCharRaw(findCursorIndex(), char, colors);
         }
 
         /// Writes a character at the index in white text on black background,
         /// does not move the cursor
         pub fn writeCharAt(i: usize, char: u8) void {
-            writeCellRaw(i, char, .{ .fg = .white, .bg = .black });
+            writeCharRaw(i, char, .{ .fg = .white, .bg = .black });
         }
 
         /// Writes a character in white text on black background,
         /// automatically advancing the cursor
         pub fn writeChar(char: u8) void {
             const i = findCursorIndex();
-            writeCellRaw(i, char, .{ .fg = .white, .bg = .black });
+            writeCharRaw(i, char, .{ .fg = .white, .bg = .black });
             moveCursorIndex(i + 2);
         }
 
@@ -158,7 +166,7 @@ pub const framebuffer = struct {
         inline fn writeSliceRaw(index: usize, data: []const u8, colors: ColorPair) void {
             var i = index;
             for (data) |char| {
-                writeCellRaw(i, char, colors);
+                writeCharRaw(i, char, colors);
                 i += 2;
             }
         }
@@ -166,27 +174,24 @@ pub const framebuffer = struct {
         /// Writes a slice of characters with a given pair of colors,
         /// automatically advancing the cursor
         pub fn writeSliceColors(data: []const u8, colors: ColorPair) void {
-            const pos = findCursorIndex();
-            writeSliceRaw(pos, data, colors);
-            moveCursorIndex(@truncate(pos + data.len * 2));
-            // for (data) |byte| {
-            //     // we use pos * 2 as the index because each cell is two bytes
-            //     writeCellRaw(pos * 2, byte, colors);
-            //     pos += 1;
-            //     moveCursorIndex(pos);
-            // }
+            const i = findCursorIndex();
+            writeSliceRaw(i, data, colors);
+            moveCursorIndex(@intCast(i + data.len * 2));
         }
 
         /// Writes a slice of characters in white text on black background,
         /// automatically advancing the cursor
         pub fn writeSlice(data: []const u8) void {
-            writeSliceColors(data, .{ .fg = .white, .bg = .black });
+            const i = findCursorIndex();
+            writeSliceRaw(i, data, .{ .fg = .white, .bg = .black });
+            moveCursorIndex(@intCast(i + data.len * 2));
         }
 
         /// Writes a slice of characters in white text on black background,
         /// then advances cursor to the start of the next line
         pub fn writeLine(data: []const u8) void {
-            writeSliceColors(data, .{ .fg = .white, .bg = .black });
+            const i = findCursorIndex();
+            writeSliceRaw(i, data, .{ .fg = .white, .bg = .black });
             moveCursorNextLine();
         }
 
@@ -195,8 +200,9 @@ pub const framebuffer = struct {
             const buf = " " ** SCREEN_WIDTH;
 
             moveCursorIndex(0);
-            for (0..SCREEN_HEIGHT) |_| {
-                @call(.always_inline, writeSliceColors, .{ buf, ColorPair{ .fg = color, .bg = color } });
+            for (0..SCREEN_HEIGHT) |row| {
+                writeSliceRaw(row * SCREEN_WIDTH, buf, .{ .fg = color, .bg = color });
+                // @call(.always_inline, writeSliceColors, .{ buf, ColorPair{ .fg = color, .bg = color } });
             }
             moveCursorIndex(0);
         }
@@ -204,18 +210,19 @@ pub const framebuffer = struct {
         /// Scrolls the screen down
         /// At the moment, the clipped-off top row is lost
         pub fn scrollScreenDown() void {
-            // TODO: this function is busted and i believe it might be due to lack of buffering and synchronization
-            //       rather than any logic errors
-            for (0..SCREEN_HEIGHT - 1) |i| {
-                const dst: [*]volatile u8 = BUFFER + (i * SCREEN_WIDTH * 2);
-                const src: [*]volatile u8 = BUFFER + ((i + 1) * SCREEN_WIDTH * 2);
-                @memcpy(dst[0 .. SCREEN_WIDTH * 2], src);
+            // TODO: this function is busted and i'm not sure why, it's not a panic but the screen flashes
+            //       i think it might be due to lack of buffering/synchronization
+            for (0..SCREEN_HEIGHT - 1) |row| {
+                const dst_i = row * SCREEN_WIDTH_BYTES;
+                const src_i = (row + 1) * SCREEN_WIDTH_BYTES;
+                @memcpy(BUFFER[dst_i .. dst_i + SCREEN_WIDTH_BYTES], BUFFER[src_i .. src_i + SCREEN_WIDTH_BYTES]);
             }
 
             const black = ColorPair{ .fg = .black, .bg = .black };
             const clear_cell: u16 = (@as(u16, ' ') << 8) | black.toByte();
             const dst: [*]volatile u16 = @as([*]volatile u16, @ptrCast(@alignCast(BUFFER))) + ((SCREEN_HEIGHT - 1) * SCREEN_WIDTH);
-            @memset(dst[0..SCREEN_WIDTH], clear_cell);
+            const dst_i = (SCREEN_HEIGHT - 1) * SCREEN_WIDTH_BYTES;
+            @memset(dst[dst_i .. dst_i + SCREEN_WIDTH], clear_cell);
         }
     };
 };
