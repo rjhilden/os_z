@@ -1,3 +1,6 @@
+//! Memory-mapped framebuffer IO
+//! https://wiki.osdev.org/VGA_Text_Mode
+
 const std = @import("std");
 const io = @import("io.zig");
 
@@ -30,16 +33,16 @@ pub const color_text_mode = struct {
     pub const LOW_BYTE_COMMAND: u8 = 0x0f;
 
     // zig fmt: off
-        /// The standard 16 colors of the color text buffer
-        pub const Color = enum(u4) {
-            // This order of definition must be retained,
-            // each variant's int representation is used in IO
-            black,      blue,           green,          cyan,
-            red,        magenta,        brown,          light_grey,
-            dark_grey,  light_blue,     light_green,    light_cyan,
-            light_red,  light_magenta,  light_brown,    white,
-        };
-        // zig fmt: on
+    /// The standard 16 colors of the color text buffer
+    pub const Color = enum(u4) {
+        // This order of definition must be retained,
+        // each variant's int representation is used in IO
+        black,      blue,           green,          cyan,
+        red,        magenta,        brown,          light_grey,
+        dark_grey,  light_blue,     light_green,    light_cyan,
+        light_red,  light_magenta,  light_brown,    white,
+    };
+    // zig fmt: on
 
     /// A pair of colors, foreground and background
     pub const ColorPair = packed struct(u8) {
@@ -66,8 +69,9 @@ pub const color_text_mode = struct {
         col: u8 = 0,
     };
 
-    /// Moves the cursor to a given index
-    pub inline fn moveCursorIndex(pos: u16) void {
+    /// Moves the cursor to a given raw byte index
+    /// If you have a cell index, multiply it by 2 to get the byte index
+    pub fn moveCursorIndex(pos: u16) void {
         // zig's bit-shift and truncation semantics make bit masking redundant
         io.outb(COMMAND_PORT, HIGH_BYTE_COMMAND);
         io.outb(DATA_PORT, @truncate(pos >> 8));
@@ -76,25 +80,17 @@ pub const color_text_mode = struct {
     }
 
     /// Moves the cursor to a given row and column
-    pub inline fn moveCursorCoordinates(coords: Coordinates) void {
-        moveCursorIndex((coords.row * SCREEN_WIDTH + coords.col) * 2);
+    pub fn moveCursorCoordinates(coords: Coordinates) void {
+        // This upcast is necessary because doing the math on u8s causes overflow
+        const r: u16 = @intCast(coords.row);
+        const c: u16 = @intCast(coords.col);
+        moveCursorIndex((r * SCREEN_WIDTH + c) * 2);
     }
 
     /// Moves the cursor to the start of the next line
     pub fn moveCursorNextLine() void {
-        // const coords = findCursorCoordinates();
-        // moveCursorCoordinates(.{ .row = coords.row + 1 });
-        // if (true) return;
-        // TODO: this is scuffed because the coordinate functions are busted
-        var i = findCursorIndex();
-        if (i % SCREEN_WIDTH_BYTES == 0) {
-            moveCursorIndex(i + SCREEN_WIDTH_BYTES);
-            return;
-        }
-
-        while (i % SCREEN_WIDTH_BYTES > 0) : (i += 1) {}
-        // i += SCREEN_WIDTH - i % SCREEN_WIDTH;
-        moveCursorIndex(i);
+        const i = findCursorIndex();
+        moveCursorIndex(i + SCREEN_WIDTH_BYTES - i % SCREEN_WIDTH_BYTES);
     }
 
     /// Returns the cursor's position as a raw byte index
@@ -118,7 +114,7 @@ pub const color_text_mode = struct {
 
     /// Writes char at given index with specified fg and bg color,
     /// does not move the cursor
-    inline fn writeCharRaw(index: usize, char: u8, colors: ColorPair) void {
+    pub fn writeCharRaw(index: usize, char: u8, colors: ColorPair) void {
         BUFFER[index] = char;
         BUFFER[index + 1] = colors.asByte();
     }
@@ -144,7 +140,7 @@ pub const color_text_mode = struct {
     }
 
     /// Writes a slice of characters starting at given index
-    inline fn writeSliceRaw(index: usize, data: []const u8, colors: ColorPair) void {
+    pub fn writeSliceRaw(index: usize, data: []const u8, colors: ColorPair) void {
         var i = index;
         for (data) |char| {
             writeCharRaw(i, char, colors);
@@ -178,21 +174,19 @@ pub const color_text_mode = struct {
 
     /// Clears the screen to a given color
     pub fn clearScreen(color: Color) void {
-        const buf = " " ** SCREEN_WIDTH;
-
-        moveCursorIndex(0);
-        for (0..SCREEN_HEIGHT) |row| {
-            writeSliceRaw(row * SCREEN_WIDTH, buf, .{ .fg = color, .bg = color });
-            // @call(.always_inline, writeSliceColors, .{ buf, ColorPair{ .fg = color, .bg = color } });
+        const byte = ColorPair.asByte(.{ .fg = color, .bg = color });
+        var i: usize = 1;
+        while (i < SCREEN_WIDTH_BYTES * SCREEN_HEIGHT) : (i += 2) {
+            BUFFER[i] = byte;
         }
-        moveCursorIndex(0);
     }
 
     /// Scrolls the screen down
     /// At the moment, the clipped-off top row is lost
     pub fn scrollScreenDown() void {
-        // TODO: this function is busted and i'm not sure why, it's not a panic but the screen flashes
-        //       i think it might be due to lack of buffering/synchronization
+        // TODO: this function is busted and i'm not sure why, it's not a panic but the kernel main function keep getting called
+        // according to the internet this is probably being caused by triggering an interrupt with no interrupt descriptor table,
+        // so the best thing to do for now is just move on from this and implement interrupts
         for (0..SCREEN_HEIGHT - 1) |row| {
             const dst_i = row * SCREEN_WIDTH_BYTES;
             const src_i = (row + 1) * SCREEN_WIDTH_BYTES;

@@ -10,29 +10,81 @@ comptime {
 /// Base address for the COM1 serial port
 pub const COM1_BASE = 0x03f8;
 
-/// Get the data port relative to its base port
-pub inline fn DATA_PORT(base: u16) u16 {
-    return base;
-}
-/// Get the fifo command port relative to its base port
-pub inline fn FIFO_COMMAND_PORT(base: u16) u16 {
-    return base + 2;
-}
-/// Get the line command port relative to its base port
-pub inline fn LINE_COMMAND_PORT(base: u16) u16 {
-    return base + 3;
-}
-/// Get the modem command port relative to its base port
-pub inline fn MODEM_COMMAND_PORT(base: u16) u16 {
-    return base + 4;
-}
-/// Get the line status port relative to its base port
-pub inline fn LINE_STATUS_PORT(base: u16) u16 {
-    return base + 5;
-}
-
 /// When sent to a com's line command port, sets it to read the high 8 bits from the command port first, then the low 8 bits follow.
 pub const LINE_ENABLE_DLAB = 0x80;
+
+/// A single serial communication port with methods for writing to.
+/// Initialize with SerialPort.initWithDefaults(base) unless you want to manually configure it.
+pub const SerialPort = struct {
+    base: u16,
+
+    /// Get the data port relative to its base port
+    pub fn dataPort(self: SerialPort) u16 {
+        return self.base;
+    }
+    /// Get the fifo command port relative to its base port
+    pub fn fifoCommandPort(self: SerialPort) u16 {
+        return self.base + 2;
+    }
+    /// Get the line command port relative to its base port
+    pub fn lineCommandPort(self: SerialPort) u16 {
+        return self.base + 3;
+    }
+    /// Get the modem command port relative to its base port
+    pub fn modemCommandPort(self: SerialPort) u16 {
+        return self.base + 4;
+    }
+    /// Get the line status port relative to its base port
+    pub fn lineStatusPort(self: SerialPort) u16 {
+        return self.base + 5;
+    }
+
+    /// Initializes com with default values, ready to write to
+    pub fn initWithDefaults(base: u16) SerialPort {
+        const serial = SerialPort{ .base = base };
+        serial.configureBaudRate(2);
+        serial.configureLine(.{});
+        serial.configureBuffer(.{});
+        return serial;
+    }
+
+    /// Sets the data transfer speed. By default, serial ports use a speed of 115_200 bits/s.
+    /// The divisor argument is used to divide that default speed.
+    pub fn configureBaudRate(self: SerialPort, divisor: u16) void {
+        io.outb(lineCommandPort(self), LINE_ENABLE_DLAB);
+        io.outb(dataPort(self), @truncate(divisor >> 8));
+        io.outb(dataPort(self), @truncate(divisor));
+    }
+
+    /// Configures a serial port line by sending the config to its command port
+    pub fn configureLine(self: SerialPort, config: LineConfiguration) void {
+        io.outb(lineCommandPort(self), config.asByte());
+    }
+
+    /// Configures a serial port fifo buffer by sending the config to its buffer command port
+    pub fn configureBuffer(self: SerialPort, config: BufferConfiguration) void {
+        io.outb(fifoCommandPort(self), config.asByte());
+    }
+
+    /// Returns whether the com's transmit FIFO queue is empty
+    pub fn isTransmitFifoEmpty(self: SerialPort) bool {
+        const status: LineStatus = @bitCast(io.inb(lineStatusPort(self)));
+        return status.transmitter_buffer_empty;
+    }
+
+    /// Blocks until the com queue is clear, then writes the character to its data port
+    pub fn writeChar(self: SerialPort, char: u8) void {
+        while (!isTransmitFifoEmpty(self)) {}
+        io.outb(dataPort(self), char);
+    }
+
+    /// Writes a slice of characters to the com's data port
+    pub fn writeSlice(self: SerialPort, data: []const u8) void {
+        for (data) |char| {
+            self.writeChar(char);
+        }
+    }
+};
 
 /// A packed struct representation of a configuration byte for a serial port line.
 /// Default value is 0x03: length of 8 bits, no parity bit, one stop bit, break control and DLAB disabled.
@@ -122,47 +174,3 @@ pub const ModemConfiguration = packed struct(u8) {
         return @bitCast(self);
     }
 };
-
-/// Initializes com with default values, ready to write to
-pub fn initCom(com: u16) void {
-    configureBaudRate(com, 2);
-    configureLine(com, .{});
-    configureBuffer(com, .{});
-}
-
-/// Sets the data transfer speed. By default, serial ports use a speed of 115_200 bits/s.
-/// The divisor argument is used to divide that default speed.
-pub fn configureBaudRate(com: u16, divisor: u16) void {
-    io.outb(LINE_COMMAND_PORT(com), LINE_ENABLE_DLAB);
-    io.outb(DATA_PORT(com), @truncate(divisor >> 8));
-    io.outb(DATA_PORT(com), @truncate(divisor));
-}
-
-/// Configures a serial port line by sending the config to its command port
-pub inline fn configureLine(com: u16, config: LineConfiguration) void {
-    io.outb(LINE_COMMAND_PORT(com), config.asByte());
-}
-
-/// Configures a serial port fifo buffer by sending the config to its buffer command port
-pub inline fn configureBuffer(com: u16, config: BufferConfiguration) void {
-    io.outb(FIFO_COMMAND_PORT(com), config.asByte());
-}
-
-/// Returns whether the com's transmit FIFO queue is empty
-pub inline fn isTransmitFifoEmpty(com: u16) bool {
-    const status: LineStatus = @bitCast(io.inb(LINE_STATUS_PORT(com)));
-    return status.transmitter_buffer_empty;
-}
-
-/// Blocks until the com queue is clear, then writes the character to its data port
-pub inline fn writeChar(com: u16, char: u8) void {
-    while (!isTransmitFifoEmpty(com)) {}
-    io.outb(DATA_PORT(com), char);
-}
-
-/// Writes a slice of characters to the com's data port
-pub inline fn writeSlice(com: u16, data: []const u8) void {
-    for (data) |char| {
-        writeChar(com, char);
-    }
-}
